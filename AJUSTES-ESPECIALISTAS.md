@@ -24,3 +24,16 @@ Projeto: **HyperDownload** (add-on Downloads, fork de gelenmedya/hyperdownload).
 ## Já verificado e sem problema
 
 Servidor local só em 127.0.0.1, com token, bloqueio de Origin e proteção contra DNS rebinding. Sem telemetria, sem keylogger, sem captura de tela. Hash do zip publicado confere com o catálogo.
+
+## Status em 18/12/2026
+
+| Id | Status | Observação |
+|----|--------|------------|
+| H1 | Pendente | Restringir `<all_urls>` quebraria o desvio de downloads de qualquer site. Caminho sugerido: `optional_host_permissions` com o usuário liberando site a site, testado no navegador. |
+| H2 | Descartado | Verificado no código das dependências: `ureq-proto 0.7.1` remove o cabeçalho `Cookie` em todo redirecionamento (`src/client/redirect.rs:89`), então o cookie não vai para outro host. Efeito colateral: o cookie também não segue em redirecionamento do mesmo site. |
+| H3 | Pendente | UPnP do BitTorrent: tornar opt-in. |
+| H4 | Pendente | Fixar ações do CI por SHA e assinar builds. |
+| H5 | Aceito | Registro em HKCU é o esperado. |
+| H6 | Pendente (M) | A ponte nativa aceita dois IDs de extensão: `pbnficneolckhnkmpagjimjbhjahcepa` e `leelanjmdoobhhnljlciednenkgkbjjd` (`crates/hyperdownload/src/register.rs:19`). O segundo parece reservado para a loja futura. Remover o segundo enquanto não for nosso. |
+
+Nenhuma mudança de código foi feita neste fork ainda.
