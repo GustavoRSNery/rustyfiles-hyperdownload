@@ -172,6 +172,7 @@ Windows 10 itself left mainstream support in October 2025 (only the Extended Sec
 
 - **Looks.** Windows 10 has no Mica and no rounded window corners, so the window border is drawn by the program and icons use Segoe MDL2 instead of Fluent. This is deliberate in the code (`rf-win/osver.rs`), not a defect.
 - **Shell integration.** The context menu, the Dock, the desktop, hiding the taskbar, notifications and the Open/Save dialog depend on parts of Explorer that differ between Windows 10 and 11. The code has branches for Windows 10, but these experimental features were not part of the hand test.
+- **Servers that answer 403.** A company intranet refused every request of HyperDownload with HTTP 403 while the browser's own download was good: HyperDownload sent the page, the cookies and the user agent, with a `Range` header, and nothing else. In this fork's release 0.2.1-rf.1 a 403 to that first request is asked again without `Range` (the whole file in one stream) and, if refused again, with the headers a browser adds to a link it follows (`Accept`, `Accept-Language`, `Sec-Fetch-*`). Any other answer counts at once, and a server that refuses everything fails as before after three requests. Four new engine tests cover it. **Written from the error the intranet gave, not yet checked against that intranet.**
 - **SmartScreen.** The `Setup.exe` of this fork's installer is not code-signed. Windows 10 shows "Windows protected your PC": click **More info**, then **Run anyway**. Check the SHA-256 printed next to the download link first.
 
 ### How it was checked
