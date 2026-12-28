@@ -25,6 +25,12 @@ struct Rules {
     rate: u64,
     /// Answers with this status and nothing else.
     status: Option<u16>,
+    /// Answers 403 to a request that has a `Range` header (a filter in front of an intranet).
+    refuse_range: bool,
+    /// Answers 403 to a request without the headers a browser adds (`Accept-Language` and `Sec-Fetch-Mode`).
+    need_browser: bool,
+    /// The `Sec-Fetch-Site` the last request carried.
+    site: Mutex<Option<String>>,
 }
 
 struct Server {
@@ -79,6 +85,7 @@ fn answer(conn: TcpStream, body: &[u8], rules: &Rules, sent: &AtomicU64, answers
     let mut reader = BufReader::new(conn.try_clone().unwrap());
     let mut range: Option<(u64, Option<u64>)> = None;
     let mut if_range: Option<String> = None;
+    let (mut has_lang, mut has_fetch) = (false, false);
     let mut line = String::new();
     loop {
         line.clear();
@@ -98,13 +105,17 @@ fn answer(conn: TcpStream, body: &[u8], rules: &Rules, sent: &AtomicU64, answers
                     }
                 }
                 "if-range" => if_range = Some(v.to_string()),
+                "accept-language" => has_lang = true,
+                "sec-fetch-mode" => has_fetch = true,
+                "sec-fetch-site" => *rules.site.lock().unwrap() = Some(v.to_string()),
                 _ => {}
             }
         }
     }
     let n = answers.fetch_add(1, Ordering::SeqCst);
     let mut out = conn;
-    if let Some(code) = rules.status {
+    let filtered = (rules.refuse_range && range.is_some()) || (rules.need_browser && !(has_lang && has_fetch));
+    if let Some(code) = rules.status.or(filtered.then_some(403)) {
         let _ = write!(out, "HTTP/1.1 {code} No\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
         return;
     }
@@ -371,4 +382,44 @@ fn a_refused_link_is_tried_once_from_where_the_browser_got_to() {
     // without a second address the refusal stands
     let d = Download::start(Request { url: url(&refusing, "one-time.bin"), dir: dir.clone(), ..Default::default() });
     assert!(matches!(d.wait().phase, Phase::Failed(ref e) if e.contains("403")));
+}
+
+#[test]
+fn a_filter_that_refuses_the_range_header_is_asked_again_for_the_whole_file() {
+    let s = serve(3 * MB + 5, Rules { ranges: true, refuse_range: true, ..Default::default() });
+    let dir = folder("refuse-range");
+    let d = Download::start(Request { url: url(&s, "image.png"), dir: dir.clone(), cookie: Some("session=1".into()), ..Default::default() });
+    let p = done_path(&d);
+    assert_eq!(std::fs::read(&p).unwrap(), *s.body);
+    assert_eq!(s.answers.load(Ordering::SeqCst), 2, "the plain try, then the whole file");
+}
+
+#[test]
+fn a_filter_that_wants_a_browsers_headers_is_asked_again_dressed_as_one() {
+    let s = serve(MB, Rules { ranges: true, refuse_range: true, need_browser: true, ..Default::default() });
+    let dir = folder("need-browser");
+    let page = format!("http://127.0.0.1:{}/page", s.port);
+    let d = Download::start(Request { url: url(&s, "image.png"), dir: dir.clone(), referer: Some(page), ..Default::default() });
+    let p = done_path(&d);
+    assert_eq!(std::fs::read(&p).unwrap(), *s.body);
+    assert_eq!(s.answers.load(Ordering::SeqCst), 3, "plain, whole, then dressed as a browser");
+    assert_eq!(s.rules.site.lock().unwrap().as_deref(), Some("same-origin"));
+}
+
+#[test]
+fn a_server_that_refuses_everything_still_fails_after_the_three_tries() {
+    let s = serve(10, Rules { status: Some(403), ..Default::default() });
+    let dir = folder("refuse-all");
+    let d = Download::start(Request { url: url(&s, "no.bin"), dir, ..Default::default() });
+    assert!(matches!(d.wait().phase, Phase::Failed(ref e) if e.contains("403")));
+    assert_eq!(s.answers.load(Ordering::SeqCst), 3);
+}
+
+#[test]
+fn a_server_that_does_not_refuse_gets_one_request_as_before() {
+    let s = serve(MB, Rules { ranges: true, ..Default::default() });
+    let dir = folder("one-try");
+    let d = Download::start(Request { url: url(&s, "ok.bin"), dir, connections: 1, ..Default::default() });
+    let _ = done_path(&d);
+    assert!(s.rules.site.lock().unwrap().is_none(), "no browser headers were sent to a server that did not need them");
 }

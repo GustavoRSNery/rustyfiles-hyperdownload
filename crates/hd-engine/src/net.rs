@@ -51,8 +51,42 @@ impl std::fmt::Display for Fail {
     }
 }
 
-fn get(agent: &ureq::Agent, url: &str, req: &Request, range: Option<(u64, Option<u64>)>, validator: Option<&str>) -> Result<ureq::http::Response<ureq::Body>, Fail> {
+/// How a request is dressed. The first try is the plain one HyperDownload has always made. A server (or a filter in front of it) that
+/// answers it with a 403 is asked again, one step more like the browser's own request: a company intranet refused every plain request
+/// while its own browser's was good.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Dress {
+    /// With the byte range, and with the page, the cookies and the user agent the browser handed over.
+    Plain,
+    /// The same without the `Range` header: the whole file in one stream.
+    Whole,
+    /// The same, with the headers a browser adds to a link it follows (language, the kind of request, where it comes from).
+    Browser,
+}
+
+/// The host of an address, lowercase (`""` when it has none).
+fn host_of(u: &str) -> String {
+    u.split_once("://").map(|(_, r)| r.split(['/', '?', '#']).next().unwrap_or("").to_ascii_lowercase()).unwrap_or_default()
+}
+
+fn get(agent: &ureq::Agent, url: &str, req: &Request, range: Option<(u64, Option<u64>)>, validator: Option<&str>, dress: Dress) -> Result<ureq::http::Response<ureq::Body>, Fail> {
     let mut r = agent.get(url);
+    let range = if dress == Dress::Plain { range } else { None };
+    if dress == Dress::Browser {
+        let site = match req.referer.as_deref().map(host_of) {
+            None => "none",
+            Some(h) if h == host_of(url) => "same-origin",
+            Some(_) => "cross-site",
+        };
+        r = r
+            .header("Accept", "text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,*/*;q=0.8")
+            .header("Accept-Language", "pt-BR,pt;q=0.9,en-US;q=0.8,en;q=0.7")
+            .header("Upgrade-Insecure-Requests", "1")
+            .header("Sec-Fetch-Dest", "document")
+            .header("Sec-Fetch-Mode", "navigate")
+            .header("Sec-Fetch-Site", site)
+            .header("Sec-Fetch-User", "?1");
+    }
     if let Some((from, to)) = range {
         let to = to.map(|t| t.to_string()).unwrap_or_default();
         r = r.header("Range", format!("bytes={from}-{to}"));
@@ -89,7 +123,20 @@ pub(crate) fn total_of_content_range(v: &str) -> Option<u64> {
 }
 
 pub(crate) fn probe(agent: &ureq::Agent, req: &Request) -> Result<Probe, Fail> {
-    let resp = get(agent, &req.url, req, Some((0, None)), None)?;
+    // a 403 to the plain request is asked again, dressed one step more like a browser (see `Dress`); any other answer is final
+    let mut dress = Dress::Plain;
+    let resp = loop {
+        let resp = get(agent, &req.url, req, Some((0, None)), None, dress)?;
+        let next = match dress {
+            Dress::Plain => Some(Dress::Whole),
+            Dress::Whole => Some(Dress::Browser),
+            Dress::Browser => None,
+        };
+        match next {
+            Some(n) if resp.status().as_u16() == 403 => dress = n,
+            _ => break resp,
+        }
+    };
     let status = resp.status().as_u16();
     if (400..500).contains(&status) {
         return Err(Fail::Refused(status));
@@ -110,7 +157,7 @@ pub(crate) fn probe(agent: &ureq::Agent, req: &Request) -> Result<Probe, Fail> {
 
 /// The body for `[from, to)` of the file. `Err` when the server does not answer that range as asked (it changed, or no ranges now).
 pub(crate) fn fetch(agent: &ureq::Agent, url: &str, req: &Request, from: u64, to: u64, validator: Option<&str>) -> Result<impl Read + use<>, Fail> {
-    let resp = get(agent, url, req, Some((from, Some(to.saturating_sub(1)))), validator)?;
+    let resp = get(agent, url, req, Some((from, Some(to.saturating_sub(1)))), validator, Dress::Plain)?;
     let status = resp.status().as_u16();
     if (400..500).contains(&status) && status != 416 {
         return Err(Fail::Refused(status));
